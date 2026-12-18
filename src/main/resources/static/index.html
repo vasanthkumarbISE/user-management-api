@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>User Management</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Arial, sans-serif; background: #f4f6f8; color: #172b4d; }
+    nav { display: flex; gap: 10px; align-items: center; padding: 14px 24px; background: #172b4d; color: white; }
+    nav button { border: 0; background: transparent; color: white; cursor: pointer; }
+    nav .logout { margin-left: auto; }
+    main { max-width: 900px; margin: 30px auto; padding: 0 16px; }
+    .card { background: white; border-radius: 10px; padding: 20px; margin-bottom: 16px; box-shadow: 0 2px 10px #0001; }
+    input, select { width: 100%; padding: 10px; margin: 6px 0 12px; border: 1px solid #ccd5df; border-radius: 6px; }
+    button.primary { background: #0b69ff; color: white; border: 0; border-radius: 6px; padding: 10px 14px; cursor: pointer; }
+    .hidden { display: none; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; border-bottom: 1px solid #eee; padding: 8px; }
+    #message { min-height: 24px; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <nav>
+    <strong>User Management</strong>
+    <button data-page="profile">Profile</button>
+    <button data-admin data-page="users">Users</button>
+    <button data-admin data-page="roles">Roles</button>
+    <button class="logout" id="logout">Logout</button>
+  </nav>
+  <main>
+    <div id="message"></div>
+    <section id="auth" class="card">
+      <h2 id="authTitle">Login</h2>
+      <input id="email" type="email" placeholder="Email">
+      <input id="password" type="password" placeholder="Password">
+      <input id="firstName" class="signup hidden" placeholder="First name">
+      <input id="lastName" class="signup hidden" placeholder="Last name">
+      <input id="age" class="signup hidden" type="number" placeholder="Age">
+      <input id="phoneNumber" class="signup hidden" placeholder="Phone number">
+      <button class="primary" id="authSubmit">Login</button>
+      <button id="toggleAuth">Create an account</button>
+    </section>
+
+    <section id="profile" class="card hidden"><h2>Profile</h2><div id="profileData"></div></section>
+    <section id="users" class="card hidden"><h2>Users</h2><div id="usersData"></div></section>
+    <section id="roles" class="card hidden"><h2>Roles</h2><div id="rolesData"></div></section>
+  </main>
+<script>
+const API = '';
+let signupMode = false;
+let accessToken = localStorage.getItem('accessToken');
+let refreshToken = localStorage.getItem('refreshToken');
+const role = localStorage.getItem('role');
+
+function message(text, ok = true) {
+  const el = document.getElementById('message');
+  el.textContent = text;
+  el.style.color = ok ? 'green' : 'red';
+}
+function showPage(name) {
+  document.querySelectorAll('main section.card').forEach(s => s.classList.add('hidden'));
+  document.getElementById(name).classList.remove('hidden');
+  if (name === 'profile') loadProfile();
+  if (name === 'users') loadUsers();
+  if (name === 'roles') loadRoles();
+}
+async function api(path, options = {}, retry = true) {
+  const headers = {'Content-Type':'application/json', ...(options.headers || {})};
+  if (accessToken) headers.Authorization = 'Bearer ' + accessToken;
+  let response = await fetch(API + path, {...options, headers});
+  if (response.status === 401 && refreshToken && retry) {
+    const refresh = await fetch(API + '/api/auth/refresh', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({refreshToken})});
+    if (refresh.ok) {
+      const result = await refresh.json();
+      accessToken = result.data.accessToken;
+      localStorage.setItem('accessToken', accessToken);
+      return api(path, options, false);
+    }
+    await logout();
+  }
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.message || body.errors || 'Request failed');
+  return body;
+}
+async function authSubmit() {
+  try {
+    const payload = signupMode ? {
+      firstName: email.value.trim() ? firstName.value : '',
+      lastName: lastName.value,
+      email: email.value,
+      age: Number(age.value),
+      phoneNumber: phoneNumber.value,
+      password: password.value,
+      role: 'User',
+      status: 'ACTIVE'
+    } : {email: email.value, password: password.value};
+    const path = signupMode ? '/api/users/signup' : '/api/auth/login';
+    const body = await api(path, {method:'POST', body:JSON.stringify(payload)});
+    if (!signupMode) {
+      accessToken = body.data.accessToken;
+      refreshToken = body.data.refreshToken;
+      localStorage.setItem('accessToken', accessToken);
+      localStorage.setItem('refreshToken', refreshToken);
+      localStorage.setItem('role', body.data.role);
+      document.getElementById('auth').classList.add('hidden');
+      updateNavigation();
+      showPage('profile');
+    }
+    message(body.message);
+  } catch (error) { message(error.message, false); }
+}
+async function loadProfile() {
+  try {
+    const body = await api('/api/users/profile');
+    const u = body.data;
+    profileData.innerHTML = `
+      <p><b>${u.firstName} ${u.lastName}</b></p><p>${u.email}</p><p>Role: ${u.role}</p>
+      <input id="profileFirst" value="${u.firstName}" placeholder="First name">
+      <input id="profileLast" value="${u.lastName}" placeholder="Last name">
+      <input id="profileEmail" value="${u.email}" placeholder="Email">
+      <input id="profilePhone" value="${u.phoneNumber}" placeholder="Phone">
+      <input id="profileAge" type="number" value="${u.age ?? ''}" placeholder="Age">
+      <button class="primary" id="saveProfile">Save Profile</button>`;
+    document.getElementById('saveProfile').onclick = updateProfile;
+  } catch (error) { message(error.message, false); }
+}
+async function updateProfile() {
+  try {
+    const current = await api('/api/users/profile');
+    const u = current.data;
+    const body = await api('/api/users/profile', {method:'PUT', body:JSON.stringify({
+      firstName: profileFirst.value, lastName: profileLast.value, email: profileEmail.value,
+      age: Number(profileAge.value), phoneNumber: profilePhone.value, role: u.role
+    })});
+    message(body.message);
+    loadProfile();
+  } catch (error) { message(error.message, false); }
+}
+async function loadUsers() {
+  try {
+    const body = await api('/api/users?page=0&size=50');
+    const roleBody = await api('/api/roles');
+    const roleNames = roleBody.data.map(r => r.name);
+    usersData.innerHTML = `
+      <input id="userSearch" placeholder="Search users">
+      <button class="primary" id="searchUsers">Search</button>
+      <table><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr>` +
+      body.data.content.map(u => `<tr><td>${u.firstName} ${u.lastName}</td><td>${u.email}</td><td>${u.role}</td><td>${u.status}</td>
+      <td><button onclick="editUser(${u.id}, '${u.firstName}', '${u.lastName}', '${u.email}', '${u.phoneNumber}', ${u.age ?? 0})">Edit</button>
+      <button onclick="assignUserRole(${u.id})">Assign Role</button>
+      <button onclick="setUserStatus(${u.id}, '${u.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE'}')">Toggle Status</button>
+      <button onclick="deleteUser(${u.id})">Delete</button></td></tr>`).join('') + '</table>';
+    document.getElementById('searchUsers').onclick = () => loadUsersSearch(userSearch.value);
+  } catch (error) { message(error.message, false); }
+}
+async function loadUsersSearch(search) {
+  try {
+    const body = await api('/api/users?search=' + encodeURIComponent(search) + '&page=0&size=50');
+    usersData.querySelector('table').innerHTML = '<tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Actions</th></tr>' +
+      body.data.content.map(u => `<tr><td>${u.firstName} ${u.lastName}</td><td>${u.email}</td><td>${u.role}</td><td>${u.status}</td>
+      <td><button onclick="editUser(${u.id}, '${u.firstName}', '${u.lastName}', '${u.email}', '${u.phoneNumber}', ${u.age ?? 0})">Edit</button>
+      <button onclick="assignUserRole(${u.id})">Assign Role</button>
+      <button onclick="setUserStatus(${u.id}, '${u.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE'}')">Toggle Status</button>
+      <button onclick="deleteUser(${u.id})">Delete</button></td></tr>`).join('');
+  } catch (error) { message(error.message, false); }
+}
+async function editUser(id, firstName, lastName, email, phoneNumber, age) {
+  const nextFirst = prompt('First name', firstName);
+  if (nextFirst === null) return;
+  const nextLast = prompt('Last name', lastName);
+  if (nextLast === null) return;
+  const nextEmail = prompt('Email', email);
+  if (nextEmail === null) return;
+  const nextPhone = prompt('Phone number', phoneNumber);
+  if (nextPhone === null) return;
+  const nextAge = prompt('Age', String(age));
+  if (nextAge === null) return;
+  try {
+    const current = await api('/api/users/' + id);
+    const body = await api('/api/users/' + id, {method:'PUT', body:JSON.stringify({
+      firstName: nextFirst, lastName: nextLast, email: nextEmail,
+      age: Number(nextAge), phoneNumber: nextPhone, role: current.data.role
+    })});
+    message(body.message);
+    loadUsers();
+  } catch (error) { message(error.message, false); }
+}
+async function assignUserRole(id) {
+  try {
+    const roles = await api('/api/roles');
+    const roleName = prompt('Role name (' + roles.data.map(r => r.name).join(', ') + ')');
+    if (!roleName) return;
+    const body = await api('/api/roles/users/' + id, {
+      method:'PUT',
+      body:JSON.stringify({roleName: roleName.trim()})
+    });
+    message(body.message);
+    loadUsers();
+  } catch (error) { message(error.message, false); }
+}
+async function setUserStatus(id, status) {
+  try { const body = await api('/api/users/' + id + '/status', {method:'PATCH', body:JSON.stringify({status})}); message(body.message); loadUsers(); }
+  catch (error) { message(error.message, false); }
+}
+async function deleteUser(id) {
+  if (!confirm('Delete this user?')) return;
+  try { const body = await api('/api/users/' + id, {method:'DELETE'}); message(body.message); loadUsers(); }
+  catch (error) { message(error.message, false); }
+}
+async function loadRoles() {
+  try {
+    const body = await api('/api/roles');
+    const permissions = ['VIEW_OWN_PROFILE','UPDATE_OWN_PROFILE','VIEW_ALL_USERS','CREATE_USER','UPDATE_ANY_USER','CHANGE_USER_STATUS','DELETE_USER','MANAGE_ROLES','ASSIGN_ROLE'];
+    rolesData.innerHTML = `
+      <input id="roleName" placeholder="New role name">
+      <input id="roleDescription" placeholder="Description">
+      <div id="rolePermissions"></div>
+      <button class="primary" id="createRole">Create Role</button>
+      <table><tr><th>Role</th><th>Permissions</th><th>Actions</th></tr>` +
+      body.data.map(r => `<tr><td>${r.name}</td><td>${r.permissions.join(', ')}</td>
+      <td><button ${r.name === 'Admin' || r.name === 'User' ? 'disabled' : ''} onclick="deleteRole(${r.id})">Delete</button></td></tr>`).join('') + '</table>';
+    rolePermissions.innerHTML = permissions.map(p => `<label><input type="checkbox" value="${p}"> ${p}</label><br>`).join('');
+    document.getElementById('createRole').onclick = createRole;
+  } catch (error) { message(error.message, false); }
+}
+async function createRole() {
+  try {
+    const permissions = [...rolePermissions.querySelectorAll('input:checked')].map(i => i.value);
+    const body = await api('/api/roles', {method:'POST', body:JSON.stringify({
+      name: roleName.value, description: roleDescription.value, permissions
+    })});
+    message(body.message); loadRoles();
+  } catch (error) { message(error.message, false); }
+}
+async function deleteRole(id) {
+  if (!confirm('Delete this role?')) return;
+  try { const body = await api('/api/roles/' + id, {method:'DELETE'}); message(body.message); loadRoles(); }
+  catch (error) { message(error.message, false); }
+}
+async function logout() {
+  if (accessToken) {
+    try { await fetch(API + '/api/auth/logout', {method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+accessToken}, body:JSON.stringify({refreshToken})}); } catch (_) {}
+  }
+  accessToken = refreshToken = null;
+  localStorage.clear();
+  document.getElementById('auth').classList.remove('hidden');
+  document.querySelectorAll('main section.card:not(#auth)').forEach(s => s.classList.add('hidden'));
+  updateNavigation();
+}
+function updateNavigation() {
+  const isAdmin = localStorage.getItem('role') === 'Admin';
+  document.querySelectorAll('[data-admin]').forEach(el => el.classList.toggle('hidden', !isAdmin));
+  document.querySelector('.logout').classList.toggle('hidden', !accessToken);
+}
+document.querySelectorAll('[data-page]').forEach(el => el.onclick = () => showPage(el.dataset.page));
+document.getElementById('authSubmit').onclick = authSubmit;
+document.getElementById('logout').onclick = logout;
+document.getElementById('toggleAuth').onclick = () => {
+  signupMode = !signupMode;
+  authTitle.textContent = signupMode ? 'Register' : 'Login';
+  authSubmit.textContent = signupMode ? 'Register' : 'Login';
+  document.querySelectorAll('.signup').forEach(el => el.classList.toggle('hidden', !signupMode));
+};
+if (accessToken) {
+  auth.classList.add('hidden');
+  updateNavigation();
+  showPage('profile');
+} else updateNavigation();
+</script>
+</body>
+</html>
